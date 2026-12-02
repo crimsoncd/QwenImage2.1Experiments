@@ -91,3 +91,8 @@ For tighter GPU memory budgets, pass `--cpu-offload` and/or `--no-flex-attention
 - **Noise Schedule (`qwen_image_21/scheduler.py`)**: Modify `calculate_shift()`, `set_timesteps()`, or `_compute_training_weights()`.
 - **Training Loss (`qwen_image_21/pipeline.py`)**: Modify `compute_training_loss()` (e.g., per-channel weighting, alpha loss, timestep sampling).
 
+
+## Relation-conditioned layer generation (OneHOI adaptation)
+
+See [architecture, dataset conventions, training and inference](docs/OneHOI.md).
+New entry points: `train_onehoi.py` and `inference_onehoi.py`.

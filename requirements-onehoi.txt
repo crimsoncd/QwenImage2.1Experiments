@@ -1,0 +1,8 @@
+# Install a CUDA PyTorch build matching your GPU separately (tested API: torch 2.9.1).
+transformers==4.57.3
+accelerate==1.12.0
+peft==0.18.0
+safetensors==0.7.0
+pillow
+numpy
+tqdm

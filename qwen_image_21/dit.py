@@ -305,6 +305,8 @@ class QwenImage21AttnProcessor:
         seq_len_q, seq_len_kv = query.shape[1], key.shape[1]
         if decode:
             hidden_states = _attention(query, key, value, attn_mask=attention_mask)
+        elif isinstance(attention_mask, torch.Tensor):
+            hidden_states = _attention(query, key, value, attn_mask=attention_mask)
         elif FLEX_ATTN_AVAILABLE and isinstance(attention_mask, BlockMask):
             pad_q = int(math.ceil(seq_len_q / _FLEX_BLOCK_SIZE) * _FLEX_BLOCK_SIZE) - seq_len_q
             pad_kv = int(math.ceil(seq_len_kv / _FLEX_BLOCK_SIZE) * _FLEX_BLOCK_SIZE) - seq_len_kv
@@ -586,6 +588,7 @@ class QwenImage21DiT(nn.Module):
         use_flex_attention: bool = True,
         controller_fn: Any | None = None,
         controller_block: int | None = None,
+        relation_condition: dict | None = None,
     ) -> torch.Tensor:
         batch_size = hidden_states.shape[0]
         hidden_states = self.img_in(hidden_states)
@@ -637,11 +640,27 @@ class QwenImage21DiT(nn.Module):
             vlm_text_positions = ~img_mask[0][: encoder_hidden_states_mask.shape[1]]
             joint_key_valid[:, text_positions] = encoder_hidden_states_mask.bool()[:, vlm_text_positions]
 
+        original_length = joint_hidden_states.shape[1]
+        if relation_condition is not None:
+            if kv_cache is not None or controller_fn is not None:
+                raise ValueError("Relation attention requires kv_cache=None and no controller_fn")
+            if not hasattr(self, "relation_encoder"):
+                raise ValueError("Attach RelationEncoder before using relation_condition")
+            from .relations import relation_attention, relation_rope
+            relation_tokens = self.txt_in(self.relation_encoder(relation_condition))
+            relation_mask = relation_attention(relation_condition, image_ids, img_shapes[0], joint_key_valid)
+            joint_hidden_states = torch.cat([joint_hidden_states, relation_tokens], 1)
+            rotary_emb = torch.cat([rotary_emb, relation_rope(self.pos_embed, relation_condition, img_shapes[0])])
+            if modulation_mask is not None:
+                modulation_mask = torch.cat([modulation_mask, modulation_mask.new_zeros(relation_tokens.shape[1])])
+
         prefix_len = int((~target_token_mask).sum())
         is_decode = kv_cache is not None and len(kv_cache[0]) > 0
         cache_write_slice = None if is_decode or kv_cache is None else slice(0, prefix_len)
         segments = None
-        if is_decode:
+        if relation_condition is not None:
+            attention_mask = relation_mask
+        elif is_decode:
             joint_hidden_states = joint_hidden_states[:, prefix_len:]
             rotary_emb = rotary_emb[prefix_len:]
             modulation_mask = modulation_mask[prefix_len:]
@@ -689,7 +708,7 @@ class QwenImage21DiT(nn.Module):
             )
 
         joint_hidden_states = self.norm_out(joint_hidden_states, temb, modulation_mask)
-        return self.proj_out(joint_hidden_states)
+        return self.proj_out(joint_hidden_states[:, :original_length])
 
 
 def patchify(latents: torch.Tensor) -> torch.Tensor:

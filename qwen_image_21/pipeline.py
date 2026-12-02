@@ -386,6 +386,7 @@ class QwenImage21Pipeline:
         use_flex_attention: bool = True,
         controller_fn: Any | None = None,
         controller_block: int | None = None,
+        relation_condition: dict | None = None,
     ) -> torch.Tensor:
         if self.dit is None:
             raise RuntimeError("DiT is not loaded.")
@@ -414,6 +415,7 @@ class QwenImage21Pipeline:
             use_flex_attention=use_flex_attention,
             controller_fn=controller_fn,
             controller_block=controller_block,
+            relation_condition=relation_condition,
         )
         return unpatchify(model_output[:, -target_seq_len:], latent_height, latent_width)
 
@@ -465,7 +467,10 @@ class QwenImage21Pipeline:
         controller_fn: Any | None = None,
         controller_block: int | None = None,
         show_progress: bool = True,
+        relation_condition: dict | None = None,
     ) -> Image.Image:
+        if relation_condition is not None:
+            use_kv_cache = False
         height, width = self.align_size(height, width)
         prepared_edits, edit_latents = self.encode_edit_images(
             edit_image,
@@ -508,6 +513,7 @@ class QwenImage21Pipeline:
                     use_flex_attention=use_flex_attention,
                     controller_fn=controller_fn,
                     controller_block=controller_block,
+                    relation_condition=relation_condition,
                 )
                 if cfg_scale != 1.0:
                     noise_pred_nega = self.predict_velocity(
@@ -521,6 +527,7 @@ class QwenImage21Pipeline:
                         use_flex_attention=use_flex_attention,
                         controller_fn=controller_fn,
                         controller_block=controller_block,
+                        relation_condition=relation_condition,
                     )
                     noise_pred = noise_pred_nega + cfg_scale * (noise_pred - noise_pred_nega)
                 latents = self.scheduler.step(noise_pred, t, latents)
@@ -542,6 +549,7 @@ class QwenImage21Pipeline:
         noise_scale: float = 1.0,
         controller_fn: Any | None = None,
         controller_block: int | None = None,
+        relation_condition: dict | None = None,
     ) -> torch.Tensor:
         """Compute one Flow-Matching SFT training loss step for T2I or Image-Edit."""
         if not self.scheduler.training or self.scheduler.timesteps is None:
@@ -579,6 +587,7 @@ class QwenImage21Pipeline:
             use_flex_attention=use_flex_attention,
             controller_fn=controller_fn,
             controller_block=controller_block,
+            relation_condition=relation_condition,
         )
         loss = F.mse_loss(noise_pred.float(), training_target.float())
         return loss * self.scheduler.training_weight(timestep).to(device=loss.device, dtype=loss.dtype)
