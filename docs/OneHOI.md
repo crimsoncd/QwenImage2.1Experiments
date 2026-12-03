@@ -81,3 +81,45 @@ PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -s tests -v
 ```
 
 CPU 测试覆盖路径迁移、case 隔离、RGBA 保留、非法关系、精确并集、注意力拓扑、实例 RoPE、小型真实 DiT 前反向/梯度检查点、真实 Flow Matching 路径（图像/文本编码用轻量替身）、LoRA 更新及 adapter 保存加载。未提供训练图像/权重，环境也没有 CUDA；测试不代表完整 Qwen 模型已训练成功或关系生成质量已提升。后续应在按 case 隔离的验证集比较原模型与本适配的目标框 IoU、alpha 边缘质量、关系一致性和合成后遮挡效果。
+
+## 按测试集 case 逐层推理与可视化
+
+`test_onehoi.py` 会读取与训练集相同结构的 metadata 和各 case 的关系 JSON，从每个文件夹的 **background.png** 开始，按目标 `order` 升序自回归生成。后续 reference 是此前**模型预测**叠加后的画布，不读取 metadata 中已有的 step 图，也不读取 GT 图像；metadata 的 `image` 路径仅用于识别 case 和目标编号，GT 文件可以不存在。若某些目标没有出现在 metadata 中，不会自行补造提示词或生成这些目标。
+
+```bash
+python test_onehoi.py \
+  --model-dir /models/Qwen-Image-2.1 \
+  --checkpoint outputs/onehoi/step-1000 \
+  --metadata /data/test/metadata.json \
+  --data-root /data/test \
+  --output-dir outputs/onehoi_test \
+  --width 512 --height 512 --steps 40 --seed 42
+```
+
+若 metadata 使用旧机器上的绝对路径，添加 `--old-root /旧机器上的测试集根目录`（对应新 `--data-root`）。可先加 `--preflight` 检查全部关系、prompt、背景和输出目录，无需加载模型权重；仍需 checkpoint 的 config.json 读取 bbox 尺度。`--case 0002` 可只测指定子文件夹，支持重复传入；嵌套文件夹用相对路径，如 `--case subset/0002`。模型和 adapter 仅加载一次。
+
+每一步：
+
+1. 在干净的累积画布副本上画当前 bbox 红框，作为这一层的 reference。
+2. 使用 metadata 对应 prompt 和当前 case 的关系图生成完整画布 RGBA prediction。
+3. 按归一化 bbox 转换的像素区域裁取 prediction，在同一位置 alpha 合成到画布。不会将完整 prediction 缩小进 bbox，也不会将红框叠加到结果；框外预测保存在原始 prediction 中但不参与合成。
+4. 每个 case 完成后绘制横向步骤列、纵向 reference / prediction / canvas 三行的 visualization.png。透明区域在图中用白色显示，独立 PNG 保留真实 alpha。缩略图保持长宽比；`--cell-size` 控制可视化单元格大小，默认 320。
+
+```text
+outputs/onehoi_test/
+  run_config.json
+  0002/
+    initial_canvas.png
+    step01_reference.png
+    step01_prediction.png   # 未裁切的模型输出
+    step01_placed.png       # bbox 内有效 RGBA，其余透明
+    step01_canvas.png       # 本步合成结果
+    ...
+    final.png
+    steps.json             # 每步目标、bbox、像素 bbox、稳定随机种子、文件名
+    visualization.png
+```
+
+background.png 会同步缩放到指定尺寸；归一化 bbox 不变。生成顺序以 `order` 为准，不按关系标签重新排序。每步种子由总 seed、case 相对路径和 order 稳定派生，单独选 case 不改变该 case 的种子（不同 GPU 的数值结果不保证逐位一致）。输出保留 case 的完整相对路径，避免不同子目录同名 case 冲突。已有非空 case 输出目录会报错，重新运行请换 output-dir，防止混入旧结果。
+
+此脚本是生成与可视化工具，不自动计算定量指标。CPU 集成测试使用模拟预测器验证多 case、自回归反馈、顺序、bbox 合成和可视化；真实模型推理仍需要 CUDA、基础权重和训练后的完整 OneHOI adapter。

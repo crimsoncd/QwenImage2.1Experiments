@@ -11,6 +11,24 @@ from qwen_image_21.layer_dataset import validate_layout
 from qwen_image_21.relations import RelationEncoder, encode_relations
 
 
+def load_pipeline(model_dir, checkpoint, device="cuda"):
+    """Load the complete OneHOI adapter once for single-image or dataset inference."""
+    checkpoint = Path(checkpoint)
+    config = json.loads((checkpoint / 'config.json').read_text())
+    dtype = torch.bfloat16 if config['dtype'] == 'bf16' else torch.float32
+    pipe = QwenImage21Pipeline.from_pretrained(model_dir, device=device, torch_dtype=dtype)
+    pipe.dit = inject_lora(pipe.dit, rank=config['rank'], alpha=config['rank'], upcast_dtype=dtype)
+    pipe.dit.relation_encoder = RelationEncoder(config['context_dim']).to(device=device, dtype=dtype)
+    state = load_file(str(checkpoint / 'adapter.safetensors'))
+    expected = {name for name, value in pipe.dit.named_parameters() if value.requires_grad}
+    if set(state) != expected:
+        raise ValueError(f'checkpoint mismatch: missing={expected - set(state)}, extra={set(state) - expected}')
+    pipe.dit.load_state_dict(state, strict=False)
+    for model in (pipe.dit, pipe.vae, pipe.text_encoder):
+        model.eval().requires_grad_(False)
+    return pipe, config
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--model-dir', required=True)
@@ -28,20 +46,8 @@ def main():
     args = p.parse_args()
     if args.width % 32 or args.height % 32 or min(args.width, args.height, args.steps) < 1:
         p.error('dimensions must be positive multiples of 32 and steps positive')
-    checkpoint = Path(args.checkpoint)
-    config = json.loads((checkpoint / 'config.json').read_text())
+    pipe, config = load_pipeline(args.model_dir, args.checkpoint, args.device)
     graph = validate_layout(json.loads(Path(args.relations).read_text()), args.target_order, config['bbox_scale'])
-    dtype = torch.bfloat16 if config['dtype'] == 'bf16' else torch.float32
-    pipe = QwenImage21Pipeline.from_pretrained(args.model_dir, device=args.device, torch_dtype=dtype)
-    pipe.dit = inject_lora(pipe.dit, rank=config['rank'], alpha=config['rank'], upcast_dtype=dtype)
-    pipe.dit.relation_encoder = RelationEncoder(config['context_dim']).to(device=args.device, dtype=dtype)
-    state = load_file(str(checkpoint / 'adapter.safetensors'))
-    expected = {name for name, value in pipe.dit.named_parameters() if value.requires_grad}
-    if set(state) != expected:
-        raise ValueError(f'checkpoint mismatch: missing={expected - set(state)}, extra={set(state) - expected}')
-    pipe.dit.load_state_dict(state, strict=False)
-    for model in (pipe.dit, pipe.vae, pipe.text_encoder):
-        model.eval().requires_grad_(False)
     condition = encode_relations(pipe, graph, max_role_tokens=config['max_role_tokens'])
     references = []
     for path in args.reference:

@@ -96,3 +96,8 @@ For tighter GPU memory budgets, pass `--cpu-offload` and/or `--no-flex-attention
 
 See [architecture, dataset conventions, training and inference](docs/OneHOI.md).
 New entry points: `train_onehoi.py` and `inference_onehoi.py`.
+
+Dataset evaluation: `test_onehoi.py` starts each case from `background.png`,
+generates layers in order, composites predictions within their bounding boxes,
+and saves a three-row step visualization. See the dataset evaluation section in
+[docs/OneHOI.md](docs/OneHOI.md) for commands and outputs.
