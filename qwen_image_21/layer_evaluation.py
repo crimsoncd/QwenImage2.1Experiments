@@ -50,8 +50,13 @@ def pixel_box(box, size):
 def marked_reference(canvas, box):
     reference = canvas.copy()
     x0, y0, x1, y1 = pixel_box(box, canvas.size)
+
+    RECT_COLOR = (255, 0, 0)  # red rectangle marking the draw region
+    RECT_WIDTH = 8            # line width in px on a 1024px canvas (scaled for other sizes)
+    rect_w = max(3, round(RECT_WIDTH * min(canvas.size) / 1024))
+
     ImageDraw.Draw(reference).rectangle((x0, y0, x1 - 1, y1 - 1),
-                                       outline=(255, 0, 0, 255), width=max(1, round(min(canvas.size) / 256)))
+                                       outline=(255, 0, 0, 255), width=rect_w)
     return reference
 
 
