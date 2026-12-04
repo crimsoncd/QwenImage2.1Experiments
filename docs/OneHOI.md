@@ -123,3 +123,54 @@ outputs/onehoi_test/
 background.png 会同步缩放到指定尺寸；归一化 bbox 不变。生成顺序以 `order` 为准，不按关系标签重新排序。每步种子由总 seed、case 相对路径和 order 稳定派生，单独选 case 不改变该 case 的种子（不同 GPU 的数值结果不保证逐位一致）。输出保留 case 的完整相对路径，避免不同子目录同名 case 冲突。已有非空 case 输出目录会报错，重新运行请换 output-dir，防止混入旧结果。
 
 此脚本是生成与可视化工具，不自动计算定量指标。CPU 集成测试使用模拟预测器验证多 case、自回归反馈、顺序、bbox 合成和可视化；真实模型推理仍需要 CUDA、基础权重和训练后的完整 OneHOI adapter。
+
+## 关系分支诊断（无需重新训练）
+
+`diagnose_onehoi.py` 固定一个 case 的某一层，默认比较三组：
+
+- `on`：原始完整关系。
+- `objects_only`：等价于所有节点 `is_related=false`，保留物体名称、bbox、token 和对应注意力。
+- `off`：`relation_condition=None`，完全旁路关系分支，但保留同一套训练后 LoRA。
+
+该脚本不训练、不改权重、不做 bbox 裁切/合成，也不使用各组前几层的不同预测。默认使用 metadata 中该层的 edit_image 和 prompt；也可指定此前测试保存的 `step02_reference.png`，保证只研究生成人物这一步。参考图（包括已有红框）保持不变，不根据变体 JSON 重画。默认 cfg=1、无 KV cache、SDPA，与测试脚本一致。
+
+```bash
+python diagnose_onehoi.py \
+  --model-dir /models/Qwen-Image-2.1 \
+  --checkpoint outputs/onehoi/step-29820 \
+  --metadata /data/test/metadata.json --data-root /data/test \
+  --case 0002 --target-order 2 \
+  --reference outputs/onehoi_test/0002/step02_reference.png \
+  --relations /data/test/0002/layout_relation_original.json \
+  --output-dir outputs/diagnose_case0002 \
+  --width 512 --height 512 --steps 40 --seeds 42
+```
+
+将 case、checkpoint、reference 替换为实际值。`--relations` 应指向原始 watering/原始 bbox 的布局；如果 case 的默认 layout_relation.json 就是原版，可省略。不要用全 false 的布局作为 control，脚本会拒绝无边 control。支持 `--old-root` 迁移 metadata 绝对路径。GT 图像不需要存在。
+
+可在同一次实验加入你已有的编辑版本：
+
+```bash
+  --variant-layout facing=/data/variants/facing.json \
+  --variant-layout bbox_right=/data/variants/bbox_right.json
+```
+
+所有组使用相同 prompt、参考图、初始噪声和步数；变体仅改变结构化条件。可以用 `--prompt-file` 统一替换所有组的 prompt，另跑一次去除关系描述但保留目标身份的实验。不要把两次实验的不同 prompt 结果当作单因素对照。
+
+脚本运行方式：先生成 on 的完整轨迹，并记录第 0、steps//2、steps-1 步的 latent；在这些**完全相同的 latent 和 timestep**上分别计算各组预测速度，并重复计算 on（`on_repeat`）作为数值重复性基线。之后，objects_only/off/变体分别从相同初始噪声生成自己的图层。默认需要三次完整图层生成外加少量探针计算；额外变体各增加一次生成。
+
+输出：
+
+- `inputs.json`：实际 prompt、解析后的 graph、变体、命令参数、训练配置、代码版本、运行精度环境。
+- `reference_*.png`：所有组共用的实际参考图。
+- `parameters.json`：关系编码器和 LoRA 参数 dtype、RMS、最大值、零值比例、非有限数统计，gate 和 tanh(gate)。默认没有初始化快照，不能仅凭这些数值证明训练期间发生了更新。
+- `conditions.json`：每组实际 token 数、roles、instances、boxes、regions、文本特征 SHA256、编码器残差强度和投影后特征强度；可以检查改动是否确实改变了编码输入。
+- `seed-42/on.png`、`objects_only.png`、`off.png` 等：未裁切 RGBA 输出。
+- `seed-42/comparison.png`：各组预测与对白底图像的绝对差值图（固定放大 4 倍）。
+- `seed-42/metrics.json`、`summary.json`：同 latent 的速度差异（全图和 control 目标 bbox），各图层 alpha/预乘 RGB/白底 RGB 的 MAE。初始噪声和 prompt 特征也记录 SHA256。
+
+如有早期 checkpoint，添加 `--compare-checkpoint outputs/onehoi/step-2982` 会逐参数报告两个 checkpoint 的实际差异。应使用同架构、同训练任务的 checkpoint；它是“早期到晚期的更新”，不等于相对随机初始化的变化。不读取巨大的 optimizer state，也不猜测原始随机初始化。
+
+**请回传** `inputs.json`、`parameters.json`、`conditions.json`、`summary.json` 和 `seed-*/comparison.png`。先以单个 seed 跑通；需要确认稳定性时用 `--seeds 42 123 456`。
+
+解释结果时先对照各 probe 的 `on_repeat`：off 也近乎无变化提示分支影响弱；off 有影响但 objects_only 与 on 接近，提示关系标签贡献弱于物体条件；速度有变化但交互不正确，提示语义/空间控制尚未学好。没有通用数值阈值能据此认定“学会关系”。gate 只控制编码器残差，不控制 token、mask、RoPE 的整条路径。这里也没有通过修改 BF16 精度来干预 checkpoint，避免混入新的实验变量。
